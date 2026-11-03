@@ -1,0 +1,156 @@
+# =============================================================================
+#  Builds one patch of DLConsole and publishes it as a Release here.
+#  The sources come from the private development repository at its tag
+#  patch-<N> (the DST_TOKEN secret: a read-only token for it). Nothing of the
+#  sources is committed here; the build logs show compiler lines only.
+#
+#      gh workflow run release.yml -R AbhinavXT/dlconsole-release -f tag=patch-505
+# =============================================================================
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The patch tag to build, e.g. patch-505"
+        required: true
+
+concurrency:
+  group: release-${{ inputs.tag }}
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: AbhinavXT/dst
+          ref: ${{ inputs.tag }}
+          token: ${{ secrets.DST_TOKEN }}
+          path: src
+
+      - name: Qt 5.15 (MSVC 2019, 64-bit)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '5.15.2'
+          host: windows
+          target: desktop
+          arch: win64_msvc2019_64
+          cache: true
+
+      - name: MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Build (release, the program only)
+        shell: cmd
+        working-directory: src
+        run: |
+          mkdir build
+          cd build
+          qmake ..\DLConsole.pro CONFIG+=release
+          nmake /nologo
+
+      - name: Single .exe
+        shell: pwsh
+        working-directory: src
+        run: packaging\windows\make_single_exe.ps1 -Exe build\DLConsole.exe -Out dist\DLConsole.exe
+
+      - name: The single .exe starts
+        shell: pwsh
+        working-directory: src
+        run: |
+          $p = Start-Process -FilePath dist\DLConsole.exe -PassThru
+          Start-Sleep -Seconds 20
+          if ($p.HasExited) { throw "the package exited at once ($($p.ExitCode))" }
+          $app = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id)" |
+                 Where-Object Name -eq 'DLConsole.exe'
+          if (-not $app) { throw "DLConsole did not start from the package" }
+          $dir = Split-Path -Parent $app.ExecutablePath
+          Stop-Process -Id $app.ProcessId
+          if (-not $p.WaitForExit(30000)) { throw "the package did not finish after DLConsole closed" }
+          Start-Sleep -Seconds 2
+          if (Test-Path $dir) { throw "the temporary folder was left behind: $dir" }
+
+      - name: Loco simulator (loco_sim.exe)
+        shell: cmd
+        working-directory: src
+        run: |
+          if not exist build\loco_sim mkdir build\loco_sim
+          cl /nologo /std:c11 /W3 /O2 /D_CRT_SECURE_NO_WARNINGS /Idocs\biu-firmware\loco_sim /Fobuild\loco_sim\ docs\biu-firmware\loco_sim\loco_sim.c docs\biu-firmware\brake_pressure_interface_user.c /Fe:dist\loco_sim.exe ws2_32.lib
+          dist\loco_sim.exe --help
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DLConsole-windows
+          path: |
+            src/dist/DLConsole.exe
+            src/dist/loco_sim.exe
+
+  # AlmaLinux 8 (a RHEL 8 rebuild, glibc 2.28): the AppImage runs on RHEL 8 and newer.
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: AbhinavXT/dst
+          ref: ${{ inputs.tag }}
+          token: ${{ secrets.DST_TOKEN }}
+          path: src
+
+      - name: Build and AppImage on AlmaLinux 8 (RHEL 8)
+        working-directory: src
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src almalinux:8 bash -euc '
+            dnf install -y -q dnf-plugins-core
+            dnf config-manager --set-enabled powertools
+            dnf install -y -q gcc-toolset-13-gcc-c++ make qt5-qtbase-devel qt5-qtserialport-devel \
+                which file findutils
+            source /opt/rh/gcc-toolset-13/enable
+            mkdir -p build-el8 && cd build-el8
+            qmake-qt5 ../DLConsole.pro CONFIG+=release
+            make -j"$(nproc)" >build.log 2>&1 || { grep -E "error" build.log | head -20; exit 1; }
+            cd ..
+            QMAKE=/usr/bin/qmake-qt5 WORK=/tmp/package packaging/linux/make_appimage.sh \
+                build-el8/DLConsole dist/DLConsole-x86_64.AppImage >/dev/null'
+
+      - name: The AppImage starts on RHEL 8, RHEL 9 and Ubuntu, without Qt
+        working-directory: src
+        run: |
+          failed=0
+          for img in almalinux:8 almalinux:9 ubuntu:24.04; do
+            echo "== $img"
+            docker run --rm -v "$PWD/dist:/dist" -v "$PWD/packaging/linux:/p" "$img" \
+              sh /p/try_appimage.sh /dist/DLConsole-x86_64.AppImage || failed=1
+          done
+          exit $failed
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DLConsole-linux
+          path: src/dist/DLConsole-x86_64.AppImage
+
+  release:
+    needs: [ windows, linux ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" dist/DLConsole.exe dist/DLConsole-x86_64.AppImage dist/loco_sim.exe \
+            --repo "$GITHUB_REPOSITORY" --target main --title "DLConsole $TAG" --notes "Single-file DLConsole, nothing to install.
+
+          - **Windows 10/11:** \`DLConsole.exe\`. Start it. Windows may warn about an unrecognised app the first time: More info, then Run anyway.
+          - **Linux (RHEL 8 / 9 and newer, Ubuntu 20.04 and newer):** \`DLConsole-x86_64.AppImage\`. \`chmod +x\` it, then start it. If it says FUSE is missing: \`./DLConsole-x86_64.AppImage --appimage-extract-and-run\`.
+          - **Loco simulator (Windows):** \`loco_sim.exe\`, a console program (\`--help\` for its options).
+
+          Files read from beside the program (color_rules.json, friendly_names.csv, fieldmap.json, testcases.json) go beside the downloaded file."
