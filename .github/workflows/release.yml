@@ -71,6 +71,20 @@ jobs:
           Start-Sleep -Seconds 2
           if (Test-Path $dir) { throw "the temporary folder was left behind: $dir" }
 
+      - name: The single .exe reads a PDF (bundled pdftotext)
+        shell: pwsh
+        working-directory: src
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP "pdftotext-selftest.log"
+          if (Test-Path $log) { Remove-Item $log }
+          $p = Start-Process -FilePath dist\DLConsole.exe -ArgumentList "--pdftotext-selftest", "`"$log`"" -PassThru -Wait
+          if (-not (Test-Path $log)) { throw "no self-test output (exit $($p.ExitCode))" }
+          Get-Content $log
+          $t = Get-Content $log -Raw
+          if ($t -notmatch "using .*poppler.bin.pdftotext") { throw "the bundled pdftotext was not the one used" }
+          if ($t -notmatch "pdftotext-selftest: ok") { throw "the self-test did not pass" }
+          if ($p.ExitCode -ne 0) { throw "self-test exit $($p.ExitCode)" }
+
       - name: Loco simulator (loco_sim.exe)
         shell: cmd
         working-directory: src
@@ -140,17 +154,23 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: poppler source (SHA-256 checked)
+        run: |
+          curl -fsSL -o dist/poppler-24.08.0.tar.xz https://poppler.freedesktop.org/poppler-24.08.0.tar.xz
+          echo "97453fbddf0c9a9eafa0ea45ac710d3d49bcf23a62e864585385d3c0b4403174  dist/poppler-24.08.0.tar.xz" | sha256sum -c -
+
       - name: GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: |
           gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
-          gh release create "$TAG" dist/DLConsole.exe dist/DLConsole-x86_64.AppImage dist/loco_sim.exe \
+          gh release create "$TAG" dist/DLConsole.exe dist/DLConsole-x86_64.AppImage dist/loco_sim.exe dist/poppler-24.08.0.tar.xz \
             --repo "$GITHUB_REPOSITORY" --target main --title "DLConsole $TAG" --notes "Single-file DLConsole, nothing to install.
 
           - **Windows 10/11:** \`DLConsole.exe\`. Start it. Windows may warn about an unrecognised app the first time: More info, then Run anyway.
           - **Linux (RHEL 8 / 9 and newer, Ubuntu 20.04 and newer):** \`DLConsole-x86_64.AppImage\`. \`chmod +x\` it, then start it. If it says FUSE is missing: \`./DLConsole-x86_64.AppImage --appimage-extract-and-run\`.
           - **Loco simulator (Windows):** \`loco_sim.exe\`, a console program (\`--help\` for its options).
+          - **PDF sheets:** pdftotext from poppler 24.08.0 (GPL-2.0-or-later) is packed inside both files so a firm's PDFs read with nothing installed; its source is \`poppler-24.08.0.tar.xz\`, attached.
 
           Files read from beside the program (color_rules.json, friendly_names.csv, fieldmap.json, testcases.json) go beside the downloaded file."
