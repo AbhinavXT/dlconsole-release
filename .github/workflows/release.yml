@@ -85,6 +85,23 @@ jobs:
           if ($t -notmatch "pdftotext-selftest: ok") { throw "the self-test did not pass" }
           if ($p.ExitCode -ne 0) { throw "self-test exit $($p.ExitCode)" }
 
+      - name: The single .exe reads a drawing by OCR (bundled pdftoppm + tesseract)
+        shell: pwsh
+        working-directory: src
+        run: |
+          if (Get-Command tesseract -ErrorAction SilentlyContinue) { Write-Host "note: a tesseract is on PATH here; the check below insists on the bundled one" }
+          $log = Join-Path $env:RUNNER_TEMP "ocr-selftest.log"
+          if (Test-Path $log) { Remove-Item $log }
+          $p = Start-Process -FilePath dist\DLConsole.exe -ArgumentList "--ocr-selftest", "`"$log`"" -PassThru -Wait
+          if (-not (Test-Path $log)) { throw "no OCR self-test output (exit $($p.ExitCode))" }
+          Get-Content $log
+          $t = Get-Content $log -Raw
+          if ($t -notmatch "using pdftoppm .*poppler.bin.pdftoppm") { throw "the bundled pdftoppm was not the one used" }
+          if ($t -notmatch "using tesseract .*tesseract.bin.tesseract") { throw "the bundled tesseract was not the one used" }
+          if ($t -notmatch "using tessdata .*tesseract.tessdata") { throw "the bundled tessdata was not the one used" }
+          if ($t -notmatch "ocr-selftest: ok") { throw "the OCR self-test did not pass" }
+          if ($p.ExitCode -ne 0) { throw "OCR self-test exit $($p.ExitCode)" }
+
       - name: Loco simulator (loco_sim.exe)
         shell: cmd
         working-directory: src
@@ -171,6 +188,7 @@ jobs:
           - **Windows 10/11:** \`DLConsole.exe\`. Start it. Windows may warn about an unrecognised app the first time: More info, then Run anyway.
           - **Linux (RHEL 8 / 9 and newer, Ubuntu 20.04 and newer):** \`DLConsole-x86_64.AppImage\`. \`chmod +x\` it, then start it. If it says FUSE is missing: \`./DLConsole-x86_64.AppImage --appimage-extract-and-run\`.
           - **Loco simulator (Windows):** \`loco_sim.exe\`, a console program (\`--help\` for its options).
-          - **PDF sheets:** pdftotext from poppler 24.08.0 (GPL-2.0-or-later) is packed inside both files so a firm's PDFs read with nothing installed; its source is \`poppler-24.08.0.tar.xz\`, attached.
+          - **PDF sheets:** pdftotext and pdftoppm from poppler 24.08.0 (GPL-2.0-or-later) are packed inside both files so a firm's PDFs read with nothing installed; their source is \`poppler-24.08.0.tar.xz\`, attached.
+          - **OCR of layout drawings with no text layer:** tesseract 5.5.5 (Apache-2.0) with Leptonica 1.87.0 (BSD-2-Clause) and the English data is packed inside both files; licences and source links are in its \`tesseract\` folder (\`SOURCE.txt\`, \`LICENSES\`).
 
           Files read from beside the program (color_rules.json, friendly_names.csv, fieldmap.json, testcases.json) go beside the downloaded file."
